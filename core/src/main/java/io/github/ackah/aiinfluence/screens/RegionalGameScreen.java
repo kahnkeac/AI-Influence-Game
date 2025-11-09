@@ -10,6 +10,7 @@ import com.badlogic.gdx.math.Vector2;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.ScreenUtils;
 import io.github.ackah.aiinfluence.*;
+import java.util.*;
 
 public class RegionalGameScreen implements Screen, InputProcessor {
     private final AIInfluenceGame game;
@@ -22,6 +23,7 @@ public class RegionalGameScreen implements Screen, InputProcessor {
     private boolean isPinching = false;
     private float initialDistance = 0;
     private float initialZoom = 1;
+    private Vector2 pinchCenter = new Vector2();
     
     private float globalInfluence = 0;
     
@@ -60,25 +62,21 @@ public class RegionalGameScreen implements Screen, InputProcessor {
         Vector3 mousePos = new Vector3(Gdx.input.getX(), Gdx.input.getY(), 0);
         camera.unproject(mousePos);
         
-        // Calculate normalized debug coordinates (0-1 range)
-        // Account for zoom and pan
+        // Calculate normalized debug coordinates
         float zoom = worldMap.getZoom();
         Vector2 pan = worldMap.getPanOffset();
         float mapX = (mousePos.x - pan.x) / zoom;
         float mapY = (mousePos.y - pan.y) / zoom;
         
-        // Normalize to 0-1 range based on map dimensions
         debugX = mapX / 800f;
-        debugY = 1.0f - (mapY / 480f);  // Flip Y to match the debug output format
+        debugY = 1.0f - (mapY / 480f);
         
         RegionalWorldMap.Region region = worldMap.getRegionAt(mousePos.x, mousePos.y);
         worldMap.setHoveredRegion(region);
         
+        // Apply influence to all regions with same name
         if (Gdx.input.isKeyJustPressed(Input.Keys.SPACE)) {
-            RegionalWorldMap.Region selected = worldMap.getSelectedRegion();
-            if (selected != null) {
-                selected.influence = Math.min(100, selected.influence + 15);
-            }
+            worldMap.applyInfluenceToSelected(15);
         }
         
         if (Gdx.input.isKeyJustPressed(Input.Keys.ESCAPE)) {
@@ -86,6 +84,7 @@ public class RegionalGameScreen implements Screen, InputProcessor {
             dispose();
         }
         
+        // Keyboard zoom (centered)
         if (Gdx.input.isKeyPressed(Input.Keys.PLUS) || Gdx.input.isKeyPressed(Input.Keys.EQUALS)) {
             worldMap.zoomIn();
         }
@@ -98,9 +97,15 @@ public class RegionalGameScreen implements Screen, InputProcessor {
         float totalInfluence = 0;
         float totalPopulation = 0;
         
+        // Calculate influence by unique regions (don't double-count same-named regions)
+        Set<String> countedRegions = new HashSet<>();
+        
         for (RegionalWorldMap.Region region : worldMap.getAllRegions()) {
-            totalInfluence += region.influence * region.population;
-            totalPopulation += region.population;
+            if (!countedRegions.contains(region.name)) {
+                totalInfluence += region.influence * region.population;
+                totalPopulation += region.population;
+                countedRegions.add(region.name);
+            }
         }
         
         if (totalPopulation > 0) {
@@ -114,14 +119,14 @@ public class RegionalGameScreen implements Screen, InputProcessor {
         game.font.setColor(Color.WHITE);
         game.font.draw(game.batch, "AI INFLUENCE - Regional Control", 10, 470);
         game.font.draw(game.batch, "Global Influence: " + (int)globalInfluence + "%", 10, 450);
-        game.font.draw(game.batch, "Regions: " + worldMap.getAllRegions().size(), 10, 430);
+        game.font.draw(game.batch, "Unique Territories: " + worldMap.getUniqueRegionCount(), 10, 430);
         
-        // DEBUG COORDINATES - BRIGHT RED FOR VISIBILITY
+        // DEBUG COORDINATES
         game.font.setColor(Color.RED);
         game.font.draw(game.batch, "DEBUG POS: (" + String.format("%.2f", debugX) + ", " + 
                        String.format("%.2f", debugY) + ")", 10, 410);
         
-        // Show region center if hovering
+        // Show region info if hovering
         RegionalWorldMap.Region hovered = worldMap.getHoveredRegion();
         if (hovered != null) {
             game.font.setColor(Color.YELLOW);
@@ -129,9 +134,8 @@ public class RegionalGameScreen implements Screen, InputProcessor {
             game.font.draw(game.batch, "Population: " + (int)hovered.population + "M", 10, 80);
             game.font.draw(game.batch, "Influence: " + (int)hovered.influence + "%", 10, 60);
             
-            // Show the region's center coordinates for comparison
-            float regionCenterX = (float)hovered.centerX / 1920f;  // Assuming map width
-            float regionCenterY = (float)hovered.centerY / 1080f;  // Assuming map height
+            float regionCenterX = (float)hovered.centerX / worldMap.getMapWidth();
+            float regionCenterY = (float)hovered.centerY / worldMap.getMapHeight();
             game.font.setColor(Color.ORANGE);
             game.font.draw(game.batch, "Region Center: (" + String.format("%.2f", regionCenterX) + 
                           ", " + String.format("%.2f", regionCenterY) + ")", 10, 40);
@@ -147,19 +151,20 @@ public class RegionalGameScreen implements Screen, InputProcessor {
         game.font.draw(game.batch, "Scroll: Zoom | Click: Select | Space: Influence", 10, 20);
         game.font.draw(game.batch, "Zoom: " + (int)(worldMap.getZoom() * 100) + "%", 700, 20);
         
-        // Instructions for debugging
-        game.font.setColor(Color.MAGENTA);
-        game.font.draw(game.batch, "HOVER OVER REGIONS TO SEE COORDINATES", 250, 390);
-        
         game.batch.end();
     }
     
     @Override
     public boolean scrolled(float amountX, float amountY) {
+        // Get mouse position for cursor-centered zoom
+        Vector3 mousePos = new Vector3(Gdx.input.getX(), Gdx.input.getY(), 0);
+        camera.unproject(mousePos);
+        
+        // Zoom at cursor position
         if (amountY < 0) {
-            worldMap.zoomIn();
+            worldMap.zoomAtPosition(mousePos.x, mousePos.y, 1.1f);
         } else {
-            worldMap.zoomOut();
+            worldMap.zoomAtPosition(mousePos.x, mousePos.y, 0.9f);
         }
         return true;
     }
@@ -170,24 +175,37 @@ public class RegionalGameScreen implements Screen, InputProcessor {
         camera.unproject(worldPos);
         
         if (pointer == 0) {
-            RegionalWorldMap.Region region = worldMap.getRegionAt(worldPos.x, worldPos.y);
-            if (region != null) {
-                worldMap.setSelectedRegion(region);
-                
-                // Print to console when clicked
-                float regionCenterX = (float)region.centerX / 1920f;
-                float regionCenterY = (float)region.centerY / 1080f;
-                System.out.println("CLICKED: " + region.name + " at (" + 
-                                 String.format("%.2f", regionCenterX) + ", " + 
-                                 String.format("%.2f", regionCenterY) + ")");
+            // Check if clicking on ocean to deselect
+            if (worldMap.isClickOnWater(worldPos.x, worldPos.y)) {
+                worldMap.setSelectedRegion(null);
+                System.out.println("Clicked on ocean - deselecting");
+            } else {
+                RegionalWorldMap.Region region = worldMap.getRegionAt(worldPos.x, worldPos.y);
+                if (region != null) {
+                    worldMap.setSelectedRegion(region);
+                    
+                    float regionCenterX = (float)region.centerX / worldMap.getMapWidth();
+                    float regionCenterY = (float)region.centerY / worldMap.getMapHeight();
+                    System.out.println("CLICKED: " + region.name + " at (" + 
+                                     String.format("%.2f", regionCenterX) + ", " + 
+                                     String.format("%.2f", regionCenterY) + ")");
+                }
             }
             isDragging = true;
             lastTouch.set(screenX, screenY);
         } else if (pointer == 1) {
+            // Start pinch zoom
             isPinching = true;
-            initialDistance = new Vector2(Gdx.input.getX(0), Gdx.input.getY(0))
-                .dst(new Vector2(Gdx.input.getX(1), Gdx.input.getY(1)));
+            Vector2 touch1 = new Vector2(Gdx.input.getX(0), Gdx.input.getY(0));
+            Vector2 touch2 = new Vector2(Gdx.input.getX(1), Gdx.input.getY(1));
+            initialDistance = touch1.dst(touch2);
             initialZoom = worldMap.getZoom();
+            
+            // Calculate pinch center in world coordinates
+            Vector3 center = new Vector3((touch1.x + touch2.x) / 2, 
+                                        (touch1.y + touch2.y) / 2, 0);
+            camera.unproject(center);
+            pinchCenter.set(center.x, center.y);
         }
         return true;
     }
@@ -195,9 +213,18 @@ public class RegionalGameScreen implements Screen, InputProcessor {
     @Override
     public boolean touchDragged(int screenX, int screenY, int pointer) {
         if (isPinching && pointer <= 1) {
-            float distance = new Vector2(Gdx.input.getX(0), Gdx.input.getY(0))
-                .dst(new Vector2(Gdx.input.getX(1), Gdx.input.getY(1)));
-            worldMap.setZoom(initialZoom * (distance / initialDistance));
+            Vector2 touch1 = new Vector2(Gdx.input.getX(0), Gdx.input.getY(0));
+            Vector2 touch2 = new Vector2(Gdx.input.getX(1), Gdx.input.getY(1));
+            float distance = touch1.dst(touch2);
+            float newZoom = initialZoom * (distance / initialDistance);
+            
+            // Update pinch center in world coordinates
+            Vector3 center = new Vector3((touch1.x + touch2.x) / 2, 
+                                        (touch1.y + touch2.y) / 2, 0);
+            camera.unproject(center);
+            
+            // Zoom at pinch center
+            worldMap.zoomAtPinchCenter(center.x, center.y, newZoom);
         } else if (isDragging && !isPinching && pointer == 0) {
             float dx = screenX - lastTouch.x;
             float dy = -(screenY - lastTouch.y);
