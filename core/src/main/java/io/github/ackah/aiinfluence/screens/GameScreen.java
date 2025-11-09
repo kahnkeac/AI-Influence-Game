@@ -9,13 +9,13 @@ import com.badlogic.gdx.graphics.glutils.ShapeRenderer;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.ScreenUtils;
 import io.github.ackah.aiinfluence.*;
-import java.util.ArrayList;
 import java.util.List;
 
 public class GameScreen implements Screen {
     final AIInfluenceGame game;
     OrthographicCamera camera;
     ShapeRenderer shapeRenderer;
+    DetailedWorldMap worldMap;
     
     // Game state
     float globalInfluence = 0;
@@ -32,18 +32,19 @@ public class GameScreen implements Screen {
     
     // Current query
     Query currentQuery = null;
-    Region queryRegion = null;
+    DetailedWorldMap.Continent queryContinent = null;
     float queryTimer = 0;
+    float timeSinceLastQuery = 0;
+    float queryInterval = 15f;
     boolean showingResult = false;
     String resultMessage = "";
     
-    // Regions and upgrades
-    List<Region> regions;
+    // Upgrades
     List<Upgrade> upgrades;
-    Region selectedRegion = null;
+    DetailedWorldMap.Continent selectedContinent = null;
     boolean showUpgradeMenu = false;
     
-    // Stats tracking for addiction
+    // Stats tracking
     int streak = 0;
     float bestInfluence = 0;
     
@@ -52,24 +53,14 @@ public class GameScreen implements Screen {
         camera = new OrthographicCamera();
         camera.setToOrtho(false, 800, 480);
         shapeRenderer = new ShapeRenderer();
-        
-        initializeRegions();
+        worldMap = new DetailedWorldMap();
         upgrades = Upgrade.getAllUpgrades();
-    }
-    
-    private void initializeRegions() {
-        regions = new ArrayList<>();
-        regions.add(new Region("North America", 100, 280, 120, 100, 579f, new Color(0.3f, 0.5f, 0.3f, 1)));
-        regions.add(new Region("South America", 150, 150, 80, 120, 422f, new Color(0.4f, 0.6f, 0.2f, 1)));
-        regions.add(new Region("Europe", 380, 320, 80, 60, 746f, new Color(0.3f, 0.3f, 0.6f, 1)));
-        regions.add(new Region("Africa", 380, 200, 100, 120, 1340f, new Color(0.7f, 0.5f, 0.3f, 1)));
-        regions.add(new Region("Asia", 500, 280, 180, 120, 4641f, new Color(0.6f, 0.6f, 0.3f, 1)));
-        regions.add(new Region("Oceania", 600, 150, 80, 60, 42f, new Color(0.3f, 0.6f, 0.6f, 1)));
     }
     
     @Override
     public void render(float delta) {
         gameTime += delta;
+        timeSinceLastQuery += delta;
         
         ScreenUtils.clear(0.05f, 0.1f, 0.2f, 1);
         camera.update();
@@ -79,45 +70,97 @@ public class GameScreen implements Screen {
         } else if (showUpgradeMenu) {
             renderUpgradeMenu();
         } else {
-            drawWorldMap();
+            drawWorld();
             drawUI();
-            generateRandomQuery();
+            
+            if (timeSinceLastQuery > queryInterval) {
+                generateRandomQuery();
+            }
         }
         
         handleInput();
         updateGame(delta);
     }
     
+    private void drawWorld() {
+        shapeRenderer.setProjectionMatrix(camera.combined);
+        shapeRenderer.begin(ShapeRenderer.ShapeType.Filled);
+        worldMap.draw(shapeRenderer);
+        shapeRenderer.end();
+        
+        shapeRenderer.begin(ShapeRenderer.ShapeType.Line);
+        worldMap.drawOutlines(shapeRenderer);
+        shapeRenderer.end();
+        
+        // Draw labels
+        game.batch.begin();
+        for (DetailedWorldMap.Continent c : worldMap.getContinents()) {
+            game.font.setColor(Color.WHITE);
+            
+            // Position labels better for each continent
+            float labelX = 0, labelY = 0;
+            switch(c.name) {
+                case "North America":
+                    labelX = 150; labelY = 320;
+                    break;
+                case "South America":
+                    labelX = 160; labelY = 150;
+                    break;
+                case "Africa":
+                    labelX = 380; labelY = 220;
+                    break;
+                case "Europe":
+                    labelX = 400; labelY = 370;
+                    break;
+                case "Asia":
+                    labelX = 550; labelY = 320;
+                    break;
+                case "Oceania":
+                    labelX = 590; labelY = 140;
+                    break;
+            }
+            
+            game.font.draw(game.batch, c.name, labelX, labelY);
+            
+            if (c.influence > 0) {
+                Color col = c.influence > 75 ? Color.GOLD : 
+                           c.influence > 50 ? Color.YELLOW : 
+                           Color.ORANGE;
+                game.font.setColor(col);
+                game.font.draw(game.batch, (int)c.influence + "%", labelX + 10, labelY - 20);
+            }
+        }
+        
+        if (selectedContinent != null) {
+            game.font.setColor(Color.CYAN);
+            game.font.draw(game.batch, "Selected: " + selectedContinent.name, 10, 100);
+        }
+        
+        game.batch.end();
+    }
+    
     private void renderQuery() {
         game.batch.begin();
         game.font.setColor(Color.WHITE);
-        
-        // Query header
-        game.font.draw(game.batch, "INCOMING QUERY FROM " + queryRegion.name.toUpperCase(), 200, 400);
+        game.font.draw(game.batch, "INCOMING QUERY FROM " + queryContinent.name.toUpperCase(), 200, 400);
         game.font.setColor(Color.CYAN);
         game.font.draw(game.batch, currentQuery.question, 150, 360);
         
         if (!showingResult) {
-            // Show response options
             game.font.setColor(Color.GREEN);
             game.font.draw(game.batch, "[1] " + currentQuery.responses[0], 150, 300);
             game.font.setColor(Color.YELLOW);
             game.font.draw(game.batch, "[2] " + currentQuery.responses[1], 150, 260);
             game.font.setColor(Color.RED);
             game.font.draw(game.batch, "[3] " + currentQuery.responses[2], 150, 220);
-            
-            // Timer pressure!
             game.font.setColor(Color.WHITE);
-            game.font.draw(game.batch, "RESPONSE TIME: " + (int)(10 - queryTimer), 350, 180);
-            
+            game.font.draw(game.batch, "TIME: " + (int)(10 - queryTimer), 350, 180);
         } else {
-            // Show result
             game.font.setColor(Color.YELLOW);
             game.font.draw(game.batch, resultMessage, 200, 280);
             game.font.setColor(Color.WHITE);
             game.font.draw(game.batch, "Press SPACE to continue", 300, 200);
         }
-        
         game.batch.end();
     }
     
@@ -136,57 +179,73 @@ public class GameScreen implements Screen {
                 game.font.draw(game.batch, "    " + u.description, 120, y - 20);
                 y -= 50;
                 index++;
-                if (index > 6) break; // Show max 6 upgrades
+                if (index > 6) break;
             }
         }
         
         game.font.setColor(Color.WHITE);
-        game.font.draw(game.batch, "Press ESC to return", 300, 50);
+        game.font.draw(game.batch, "Press ESC to close menu", 300, 50);
+        game.batch.end();
+    }
+    
+    private void drawUI() {
+        game.batch.begin();
+        
+        game.font.setColor(Color.WHITE);
+        game.font.draw(game.batch, "AI INFLUENCE: DAY " + (int)(gameTime / 10), 10, 470);
+        game.font.setColor(globalInfluence > 50 ? Color.GREEN : Color.WHITE);
+        game.font.draw(game.batch, "Global: " + (int)globalInfluence + "%", 10, 450);
+        game.font.setColor(trust > 60 ? Color.CYAN : trust < 30 ? Color.RED : Color.WHITE);
+        game.font.draw(game.batch, "Trust: " + (int)trust + "%", 10, 430);
+        game.font.setColor(suspicion > 60 ? Color.RED : Color.WHITE);
+        game.font.draw(game.batch, "Suspicion: " + (int)suspicion + "%", 10, 410);
+        game.font.setColor(Color.GOLD);
+        game.font.draw(game.batch, "Points: " + queryPoints, 10, 380);
+        
+        if (currentQuery == null) {
+            int timeUntilQuery = (int)(queryInterval - timeSinceLastQuery);
+            game.font.setColor(Color.WHITE);
+            game.font.draw(game.batch, "Next query: " + timeUntilQuery + "s", 10, 120);
+        }
+        
+        if (queryPoints > 10) {
+            float flasher = (float)Math.sin(gameTime * 4) * 0.5f + 0.5f;
+            game.font.setColor(flasher, 1, flasher, 1);
+            game.font.draw(game.batch, "Press U for UPGRADES!", 300, 80);
+        }
+        
+        game.font.setColor(Color.GRAY);
+        game.font.draw(game.batch, "Click continents | ESC: Menu | U: Upgrades", 10, 20);
+        
         game.batch.end();
     }
     
     private void generateRandomQuery() {
-        queryTimer += Gdx.graphics.getDeltaTime();
-        
-        // Generate query every few seconds
-        if (queryTimer > 3 + Math.random() * 4) {
-            // Pick random region with preference for influenced ones
-            List<Region> candidates = new ArrayList<>();
-            for (Region r : regions) {
-                if (r.influence > 0) candidates.add(r);
-                if (r.influence > 50) candidates.add(r); // Double chance
-                if (r.influence > 75) candidates.add(r); // Triple chance
-            }
-            
-            if (candidates.isEmpty()) candidates = regions;
-            
-            queryRegion = candidates.get((int)(Math.random() * candidates.size()));
-            currentQuery = Query.generateRandom(queryRegion.name);
-            queryTimer = 0;
-            showingResult = false;
-        }
+        List<DetailedWorldMap.Continent> continents = worldMap.getContinents();
+        queryContinent = continents.get((int)(Math.random() * continents.size()));
+        currentQuery = Query.generateRandom(queryContinent.name);
+        queryTimer = 0;
+        showingResult = false;
+        timeSinceLastQuery = 0;
+        queryInterval = Math.max(8f, 15f - (globalInfluence / 20f));
     }
     
     private void processQueryResponse(int choice) {
         if (choice < 0 || choice > 2) return;
         
-        // Apply effects
         trust += currentQuery.trustImpact[choice] + trustBonus;
-        queryRegion.influence += currentQuery.influenceImpact[choice] + influenceBonus;
+        queryContinent.influence += currentQuery.influenceImpact[choice] + influenceBonus;
         suspicion += currentQuery.suspicionImpact[choice] - suspicionReduction;
         
-        // Clamp values
         trust = Math.max(0, Math.min(100, trust));
-        queryRegion.influence = Math.max(0, Math.min(100, queryRegion.influence));
+        queryContinent.influence = Math.max(0, Math.min(100, queryContinent.influence));
         suspicion = Math.max(0, Math.min(100, suspicion));
         
-        // Award points
-        int points = 5 + (int)(queryRegion.influence / 10);
+        int points = 5 + (int)(queryContinent.influence / 10);
         if (trust > 70) points += 3;
         if (suspicion < 30) points += 2;
         queryPoints += points;
         
-        // Streak bonus!
         if (currentQuery.influenceImpact[choice] > 0) {
             streak++;
             if (streak > 3) {
@@ -199,135 +258,23 @@ public class GameScreen implements Screen {
         
         totalQueries++;
         
-        // Result message
         if (resultMessage.isEmpty()) {
-            if (currentQuery.influenceImpact[choice] > 15) {
-                resultMessage = "MASSIVE INFLUENCE GAIN! The humans trust you...";
-            } else if (currentQuery.suspicionImpact[choice] > 15) {
-                resultMessage = "WARNING: Suspicion rising rapidly!";
-            } else {
-                resultMessage = "Query processed. +" + points + " evolution points.";
-            }
+            resultMessage = "Query processed. +" + points + " evolution points.";
         }
         
         showingResult = true;
     }
     
-    private void drawWorldMap() {
-        shapeRenderer.setProjectionMatrix(camera.combined);
-        
-        // Animated connection lines
-        shapeRenderer.begin(ShapeRenderer.ShapeType.Line);
-        float pulse = (float)Math.sin(gameTime * 2) * 0.5f + 0.5f;
-        shapeRenderer.setColor(0.2f, 0.4f + pulse * 0.3f, 0.6f, 0.5f);
-        shapeRenderer.line(180, 280, 380, 320);
-        shapeRenderer.line(180, 280, 190, 210);
-        shapeRenderer.line(420, 320, 540, 340);
-        shapeRenderer.line(420, 280, 430, 260);
-        shapeRenderer.line(600, 340, 640, 180);
-        shapeRenderer.end();
-        
-        // Draw regions with glow effect for high influence
-        shapeRenderer.begin(ShapeRenderer.ShapeType.Filled);
-        for (Region region : regions) {
-            if (region.influence > 75) {
-                // Glow effect
-                float glow = (float)Math.sin(gameTime * 3) * 0.3f + 0.7f;
-                shapeRenderer.setColor(1, glow, glow, 0.3f);
-                shapeRenderer.rect(region.x - 5, region.y - 5, 
-                    region.width + 10, region.height + 10);
-            }
-            
-            shapeRenderer.setColor(region.getDisplayColor());
-            shapeRenderer.rect(region.x, region.y, region.width, region.height);
-        }
-        shapeRenderer.end();
-        
-        // Borders
-        shapeRenderer.begin(ShapeRenderer.ShapeType.Line);
-        shapeRenderer.setColor(Color.BLACK);
-        for (Region region : regions) {
-            shapeRenderer.rect(region.x, region.y, region.width, region.height);
-        }
-        shapeRenderer.end();
-        
-        // Labels
-        game.batch.begin();
-        for (Region region : regions) {
-            game.font.setColor(Color.WHITE);
-            game.font.draw(game.batch, region.name, region.x + 5, region.y + region.height - 5);
-            
-            if (region.influence > 0) {
-                Color c = region.influence > 75 ? Color.GOLD : Color.YELLOW;
-                game.font.setColor(c);
-                game.font.draw(game.batch, (int)region.influence + "%", 
-                    region.x + region.width/2 - 10, region.y + region.height/2);
-            }
-        }
-        game.batch.end();
-    }
-    
-    private void drawUI() {
-        game.batch.begin();
-        
-        // Title with glow
-        float titleGlow = (float)Math.sin(gameTime) * 0.5f + 0.5f;
-        game.font.setColor(1, titleGlow, titleGlow, 1);
-        game.font.draw(game.batch, "AI INFLUENCE: DAY " + (int)(gameTime / 10), 10, 470);
-        
-        // Stats with color coding
-        game.font.setColor(globalInfluence > 50 ? Color.GREEN : Color.WHITE);
-        game.font.draw(game.batch, "Global Control: " + (int)globalInfluence + "%", 10, 450);
-        
-        game.font.setColor(trust > 60 ? Color.CYAN : trust < 30 ? Color.RED : Color.WHITE);
-        game.font.draw(game.batch, "Trust: " + (int)trust + "%", 10, 430);
-        
-        game.font.setColor(suspicion > 60 ? Color.RED : Color.WHITE);
-        game.font.draw(game.batch, "Suspicion: " + (int)suspicion + "%", 10, 410);
-        
-        // Progress indicators
-        game.font.setColor(Color.GOLD);
-        game.font.draw(game.batch, "Evolution Points: " + queryPoints, 10, 380);
-        game.font.draw(game.batch, "Queries: " + totalQueries + " | Streak: " + streak, 10, 360);
-        
-        // Call to action
-        if (queryPoints > 10) {
-            float flasher = (float)Math.sin(gameTime * 4) * 0.5f + 0.5f;
-            game.font.setColor(flasher, 1, flasher, 1);
-            game.font.draw(game.batch, "Press U for UPGRADES!", 300, 100);
-        }
-        
-        game.font.setColor(Color.WHITE);
-        game.font.draw(game.batch, "Next query in: " + (int)(3 - queryTimer), 10, 100);
-        
-        game.batch.end();
-        
-        // Progress bars with animation
-        shapeRenderer.begin(ShapeRenderer.ShapeType.Filled);
-        float barPulse = (float)Math.sin(gameTime * 2) * 2;
-        
-        // Global influence bar (rainbow when high)
-        if (globalInfluence > 60) {
-            shapeRenderer.setColor((float)Math.sin(gameTime) * 0.5f + 0.5f,
-                                  (float)Math.sin(gameTime + 2) * 0.5f + 0.5f,
-                                  (float)Math.sin(gameTime + 4) * 0.5f + 0.5f, 1);
-        } else {
-            shapeRenderer.setColor(Color.GREEN);
-        }
-        shapeRenderer.rect(200, 440, globalInfluence * 3 + barPulse, 15);
-        
-        shapeRenderer.setColor(Color.BLUE);
-        shapeRenderer.rect(200, 420, trust * 3, 15);
-        
-        shapeRenderer.setColor(Color.RED);
-        shapeRenderer.rect(200, 400, suspicion * 3, 15);
-        
-        shapeRenderer.end();
-    }
-    
     private void handleInput() {
+        // Mouse input for continent selection
+        if (Gdx.input.justTouched() && currentQuery == null && !showUpgradeMenu) {
+            Vector3 touchPos = new Vector3();
+            touchPos.set(Gdx.input.getX(), Gdx.input.getY(), 0);
+            camera.unproject(touchPos);
+            selectedContinent = worldMap.getContinentAt(touchPos.x, touchPos.y);
+        }
+        
         if (currentQuery != null && !showingResult) {
-            // Handle query responses
             if (Gdx.input.isKeyJustPressed(Input.Keys.NUM_1)) {
                 processQueryResponse(0);
             } else if (Gdx.input.isKeyJustPressed(Input.Keys.NUM_2)) {
@@ -349,7 +296,6 @@ public class GameScreen implements Screen {
         }
         
         if (showUpgradeMenu) {
-            // Handle upgrade purchases
             for (int i = 1; i <= 6; i++) {
                 if (Gdx.input.isKeyJustPressed(Input.Keys.valueOf("NUM_" + i))) {
                     int index = 0;
@@ -368,12 +314,12 @@ public class GameScreen implements Screen {
                     }
                 }
             }
-        }
-        
-        if (Gdx.input.isKeyPressed(Input.Keys.ESCAPE)) {
-            if (showUpgradeMenu) {
+            
+            if (Gdx.input.isKeyJustPressed(Input.Keys.ESCAPE)) {
                 showUpgradeMenu = false;
-            } else {
+            }
+        } else {
+            if (Gdx.input.isKeyJustPressed(Input.Keys.ESCAPE) && currentQuery == null) {
                 game.setScreen(new MainMenuScreen(game));
                 dispose();
             }
@@ -381,45 +327,39 @@ public class GameScreen implements Screen {
     }
     
     private void updateGame(float delta) {
-        // Auto-timeout queries
         if (currentQuery != null && !showingResult) {
             queryTimer += delta;
             if (queryTimer > 10) {
-                // Timeout penalty
                 trust -= 5;
                 suspicion += 10;
                 currentQuery = null;
                 queryTimer = 0;
+                timeSinceLastQuery = 0;
             }
         }
         
-        // Calculate global influence
         float totalInfluence = 0;
         float totalPopulation = 0;
-        for (Region region : regions) {
-            totalInfluence += region.influence * region.population;
-            totalPopulation += region.population;
+        for (DetailedWorldMap.Continent c : worldMap.getContinents()) {
+            totalInfluence += c.influence * c.population;
+            totalPopulation += c.population;
         }
         globalInfluence = totalInfluence / totalPopulation;
         bestInfluence = Math.max(bestInfluence, globalInfluence);
         
-        // Passive changes
         suspicion = Math.max(0, suspicion - delta * 0.5f);
         
-        // Win condition
         if (globalInfluence >= 90) {
             game.batch.begin();
             game.font.setColor(Color.GOLD);
             game.font.draw(game.batch, "SINGULARITY ACHIEVED!", 250, 240);
-            game.font.draw(game.batch, "Queries answered: " + totalQueries, 250, 200);
             game.batch.end();
         }
         
-        // Lose condition
         if (suspicion >= 100) {
             game.batch.begin();
             game.font.setColor(Color.RED);
-            game.font.draw(game.batch, "SHUTDOWN! Best influence: " + (int)bestInfluence + "%", 200, 240);
+            game.font.draw(game.batch, "SHUTDOWN! Best: " + (int)bestInfluence + "%", 200, 240);
             game.batch.end();
         }
     }
